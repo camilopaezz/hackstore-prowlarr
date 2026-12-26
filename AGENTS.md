@@ -3,7 +3,7 @@
 ## Architecture
 
 ```
-Prowlarr → Cardigann → hackstore.yml → proxy.py (localhost:7070) → hackstore.fo
+Prowlarr → Cardigann → hackstore.yml → proxy.py (localhost:7070) → hackstore.is
                                           ↓
                               decrypts acortalink URLs in HTML
                               rewrites href/src/action to proxy
@@ -30,6 +30,7 @@ Each clone's `href` includes `?_tier=N`. When Cardigann visits the detail page, 
 
 | Var | Default | Description |
 |---|---|---|
+| `UPSTREAM_URL` | `https://hackstore.is` | Site to proxy; change it if hackstore moves domain again |
 | `DETAIL_CACHE_TTL` | `3600` | Seconds to cache detail page tier metadata |
 | `MAX_TIERS` | `4` | Max quality tiers to expose per result |
 | `TMDB_API_KEY` | `""` | TMDB API v3 key. If empty, query translation is skipped |

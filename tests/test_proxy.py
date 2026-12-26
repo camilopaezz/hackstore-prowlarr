@@ -93,6 +93,7 @@ def test_rewrite_html_rewrites_proxy_links_and_decrypts_acortalink(monkeypatch):
         '<a href="https://acortalink.net/s.php?i=abc">dl</a>'
         '<a href="/peliculas/test">relative</a>'
         '<img src="https://www.hackstore.fo/media/x.png">'
+        '<a href="https://hackstore.is/series/test">current domain</a>'
         '<a href="#anchor">anchor</a>'
     )
 
@@ -101,6 +102,7 @@ def test_rewrite_html_rewrites_proxy_links_and_decrypts_acortalink(monkeypatch):
     assert 'href="magnet:?xt=urn:btih:xyz"' in rewritten
     assert 'href="http://proxy.local:8080/peliculas/test"' in rewritten
     assert 'src="http://proxy.local:8080/media/x.png"' in rewritten
+    assert 'href="http://proxy.local:8080/series/test"' in rewritten
     assert 'href="#anchor"' in rewritten
 
 
@@ -235,7 +237,7 @@ def test_proxy_route_strips_tier_before_upstream_and_filters_detail(monkeypatch)
     response = proxy.app.test_client().get("/peliculas/example/?_tier=1&foo=bar")
 
     assert response.status_code == 200
-    assert captured["url"] == "https://www.hackstore.fo/peliculas/example/?foo=bar"
+    assert captured["url"] == "https://hackstore.is/peliculas/example/?foo=bar"
     assert b"Two" in response.data
     assert b"One" not in response.data
 

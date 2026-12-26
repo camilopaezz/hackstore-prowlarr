@@ -1,10 +1,10 @@
 # hackstore-prowlarr
 
-Prowlarr indexer proxy for [hackstore.fo](https://hackstore.fo) — provides Latin-American Spanish movies, series, and anime to Radarr/Sonarr.
+Prowlarr indexer proxy for [hackstore.is](https://hackstore.is) — provides Latin-American Spanish movies, series, and anime to Radarr/Sonarr.
 
 ## Features
 
-- **Reverse proxy** — transparently proxies hackstore.fo, rewriting all links so Prowlarr stays within the proxy
+- **Reverse proxy** — transparently proxies hackstore.is, rewriting all links so Prowlarr stays within the proxy
 - **acortalink decryption** — decrypts `acortalink.net/s.php?i=…` URLs into real magnet/torrent links
 - **Quality tier enrichment** — listing pages are automatically cloned per quality tier (4K, 1080p, 720p, etc.) with metadata like size and source
 - **TMDB query translation** (optional) — translates English search queries to Latin-American Spanish via TMDB API for better search results
@@ -28,6 +28,7 @@ docker run -d \
 
 | Variable | Default | Description |
 |---|---|---|
+| `UPSTREAM_URL` | `https://hackstore.is` | Site to proxy; change it if hackstore moves domain again |
 | `DETAIL_CACHE_TTL` | `3600` | Seconds to cache detail page tier metadata |
 | `MAX_TIERS` | `4` | Max quality tiers to expose per listing result |
 | `TMDB_API_KEY` | `""` | TMDB API v3 key. If empty, query translation is skipped |
@@ -37,7 +38,7 @@ docker run -d \
 ## Architecture
 
 ```
-Prowlarr → Cardigann → hackstore.yml → proxy.py (localhost:7070) → hackstore.fo
+Prowlarr → Cardigann → hackstore.yml → proxy.py (localhost:7070) → hackstore.is
                                           ↓
                               decrypts acortalink URLs in HTML
                               rewrites href/src/action to proxy

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reverse proxy for hackstore.fo — decrypts acortalink URLs and rewrites HTML."""
+"""Reverse proxy for hackstore.is — decrypts acortalink URLs and rewrites HTML."""
 
 import contextlib
 import copy
@@ -18,7 +18,16 @@ from decrypt_url import decrypt_acortalink
 
 app = Flask(__name__)
 
-UPSTREAM = "https://www.hackstore.fo"
+UPSTREAM = os.environ.get("UPSTREAM_URL", "https://hackstore.is").rstrip("/")
+UPSTREAM_HOST = urlparse(UPSTREAM).netloc
+# Hosts whose links are rewritten to the proxy; pages still contain old .fo links.
+SITE_HOSTS = {
+    UPSTREAM_HOST,
+    "hackstore.is",
+    "www.hackstore.is",
+    "hackstore.fo",
+    "www.hackstore.fo",
+}
 CACHE_TTL = int(os.environ.get("DETAIL_CACHE_TTL", "3600"))
 MAX_TIERS = int(os.environ.get("MAX_TIERS", "4"))
 TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "")
@@ -411,7 +420,7 @@ def rewrite_html(html_text, base_url):
 
         parsed = urlparse(url)
 
-        if parsed.netloc in ("www.hackstore.fo", "hackstore.fo"):
+        if parsed.netloc in SITE_HOSTS:
             new_url = base_url + (parsed.path or "/")
             if parsed.query:
                 new_url += "?" + parsed.query
@@ -468,7 +477,7 @@ def proxy(path):
         for k, v in request.headers
         if k.lower() not in ("host", "connection", "accept-encoding")
     }
-    headers["Host"] = "www.hackstore.fo"
+    headers["Host"] = UPSTREAM_HOST
     headers["Accept-Encoding"] = "gzip, deflate"
     headers["User-Agent"] = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
@@ -488,7 +497,7 @@ def proxy(path):
         location = upstream_resp.headers.get("Location", "")
         if location:
             parsed = urlparse(location)
-            if parsed.netloc in ("www.hackstore.fo", "hackstore.fo"):
+            if parsed.netloc in SITE_HOSTS:
                 location = base_url + (parsed.path or "/")
                 if parsed.query:
                     location += "?" + parsed.query
