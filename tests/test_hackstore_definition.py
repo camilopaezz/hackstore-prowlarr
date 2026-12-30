@@ -11,3 +11,5 @@ def test_hackstore_definition_keeps_required_download_contract():
     assert "categories: [2000]" in definition
     assert "categories: [5000]" in definition
     assert "categories: [5070]" in definition
+    assert "attribute: data-seeders" in definition
+    assert "attribute: data-leechers" in definition

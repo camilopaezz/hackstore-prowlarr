@@ -29,4 +29,4 @@ ignore = []
 quote-style = "double"
 
 [tool.setuptools]
-py-modules = ["proxy", "decrypt_url"]
+py-modules = ["proxy", "decrypt_url", "tracker_scrape"]
