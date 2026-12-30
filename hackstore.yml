@@ -1,11 +1,10 @@
 ---
 id: hackstore
 name: Hackstore
-description: "Hackstore.fo - Peliculas, Series y Animes (Latino)"
+description: "Hackstore - Peliculas, Series y Animes (Latino)"
 language: es-ES
 type: public
 encoding: UTF-8
-requestDelay: 2
 followredirect: true
 testlinktorrent: false
 # IMPORTANT: this URL must be the address Prowlarr can reach the proxy at.
@@ -59,11 +58,7 @@ search:
             attribute: title
             filters:
                 - name: re_replace
-                  args:
-                      [
-                          ".*\\.(\\d{4})\\.(?:WEB-DL|BDRip|BluRay|DVDRip|\\d{3,4}p|4K|Latino).*",
-                          "$1",
-                      ]
+                  args: [".*\\.(\\d{4})\\..*", "$1"]
             optional: true
         seeders:
             text: 1

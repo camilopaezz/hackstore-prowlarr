@@ -1,32 +1,29 @@
-[build-system]
-requires = ["setuptools>=61.0"]
-build-backend = "setuptools.build_meta"
-
 [project]
 name = "hackstore-prowlarr"
 version = "0.1.0"
-description = "Prowlarr indexer proxy for hackstore.fo"
+description = "Prowlarr indexer proxy for hackstore"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "beautifulsoup4>=4.15.0",
+    "cachetools>=6.2.0",
     "cryptography>=49.0.0",
     "flask>=3.1.3",
     "requests>=2.34.2",
+    "selectolax>=1.0.0",
     "waitress>=3.0.0",
 ]
 
-[project.optional-dependencies]
+[dependency-groups]
 dev = [
     "pytest>=8.0.0",
+    "ruff>=0.14.0",
 ]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "C4"]
-ignore = []
-
-[tool.ruff.format]
-quote-style = "double"
-
-[tool.setuptools]
-py-modules = ["proxy", "decrypt_url"]

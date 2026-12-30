@@ -3,18 +3,18 @@
 ## Architecture
 
 ```
-Prowlarr → Cardigann → hackstore.yml → proxy.py (localhost:7070) → hackstore.fo
+Prowlarr → Cardigann → hackstore.yml → proxy.py (localhost:7070) → hackstore.is
                                           ↓
                               decrypts acortalink URLs in HTML
                               rewrites href/src/action to proxy
-                              enriches listing pages (pre-fetches detail
+                              enriches listing pages (pre-fetches movie
                                 pages → clones results per quality tier)
                               filters detail pages to single quality tier
 ```
 
 - `proxy.py` — Flask reverse proxy, must be running for the indexer to work
 - `hackstore.yml` — Cardigann v11 indexer definition, installed into Prowlarr's `Definitions/Custom/`
-- `decrypt_url.py` — standalone; called by the proxy to decrypt `acortalink.net/s.php?i=...` URLs into real magnet/torrent links
+- `decrypt_url.py` — called by the proxy to decrypt `acortalink.net/s.php?i=...` URLs into real magnet/torrent links
 
 ## Quality tier enrichment
 
@@ -24,33 +24,51 @@ The proxy clones each listing page result N times (once per quality tier found o
 - `Movie.2026.1080p.Latino`
 - `Movie.2026.720p.Latino`
 
-Each clone's `href` includes `?_tier=N`. When Cardigann visits the detail page, the proxy strips `_tier` from the upstream request and filters the response HTML to show only that quality's accordion section.
+Each clone's `href` includes `?_tier=N`. When Cardigann visits the detail page, the proxy serves it from the page cached while enriching and keeps only that quality's accordion section.
+
+Only `/peliculas/` pages are pre-fetched: series and anime pages list episodes and have no downloads of their own.
+
+## Search translation
+
+- TMDB is asked for the title and the year Radarr sends, so remakes and sequels do not get mixed up.
+- There is no fallback to `es` (Spain): the site uses Latin American titles, and Spain's differ (`Vaiana` for `Moana`).
+- If no result is the wanted movie, the search is repeated once with the English title, and those results are used only if they contain it.
+- Only results whose name matches the translated or English title get the English title. A trailing `: subtitle` is accepted only when the year matches. Labelling every result made Radarr see wrong movies as matches.
+
+## Performance
+
+- All upstream requests share one `requests.Session`, so its pooled connections skip the TLS handshake. Do not call `requests.get` directly.
+- Detail pages are cached for `DETAIL_CACHE_TTL`, listings and searches for 5 minutes (`LISTING_CACHE_TTL`).
+- HTML is parsed with `selectolax` (about 1 ms per detail page, against 50 ms with BeautifulSoup).
+
+## Domain changes
+
+The site changes domain now and then. The proxy then logs `moved to …` and results lose their tiers: update `UPSTREAM` in `proxy.py`.
 
 ## Env vars
 
 | Var | Default | Description |
 |---|---|---|
-| `DETAIL_CACHE_TTL` | `3600` | Seconds to cache detail page tier metadata |
+| `DETAIL_CACHE_TTL` | `3600` | Seconds to cache detail pages and their tiers |
 | `MAX_TIERS` | `4` | Max quality tiers to expose per result |
 | `TMDB_API_KEY` | `""` | TMDB API v3 key. If empty, query translation is skipped |
-| `TMDB_LANGUAGES` | `es-MX,es` | Comma-separated ordered list of locale codes to try |
+| `TMDB_LANGUAGE` | `es-MX` | Locale of the titles to search the site with |
 | `TMDB_TITLE_CACHE_TTL` | `86400` | Seconds to cache translated titles |
 
 ## Commands
 
 ```bash
-# Install deps (uses uv)
-uv venv && source .venv/bin/activate && uv pip install cryptography flask requests beautifulsoup4
+# Install deps
+uv sync
 
 # Start proxy (required before using the indexer in Prowlarr)
-./.venv/bin/python proxy.py
+uv run proxy.py
 
-# Test proxy is working
-curl -s --max-time 20 http://localhost:7070/ | head -c 300
+# Test (tests/test_live_hackstore.py checks listing → tier → magnet on the real site)
+uv run pytest
 
-# Test acortalink decryption (any detail page through proxy)
-curl -s --max-time 30 http://localhost:7070/peliculas/stuart-little-2-la-aventura-continua-2002/ | rg -c 'magnet:'
-# Should return >0
+# Lint and format
+uv run ruff check . && uv run ruff format .
 
 # Validate YML against Prowlarr v11 schema
 git clone https://github.com/Prowlarr/Indexers.git /tmp/prowlarr-indexers
@@ -73,8 +91,6 @@ The v11 schema requires one of these in `search.fields` (even for indexers that 
 - `download`, `magnet`, or `infohash` — use `text: "{{ .Result.details }}"` when the real download is extracted by the `download` block
 
 Categories are handled by per-path `categories` arrays in `search.paths` — no `category` field in `search.fields` is needed when each path has its own category.
-
-The proxy passes `debug=False` to Flask — using `debug=True` causes the reloader to hang.
 
 ## Indexer gotchas
 

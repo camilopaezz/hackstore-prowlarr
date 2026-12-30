@@ -1,17 +1,12 @@
-FROM python:3.13-alpine
+FROM ghcr.io/astral-sh/uv:python3.13-alpine
 
 WORKDIR /app
 
-COPY pyproject.toml .
-RUN pip install --no-cache-dir .
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-cache
 
 COPY proxy.py decrypt_url.py ./
 
 EXPOSE 7070
 
-ENV DETAIL_CACHE_TTL=3600 \
-    MAX_TIERS=4 \
-    TMDB_LANGUAGES=es-MX,es \
-    TMDB_TITLE_CACHE_TTL=86400
-
-CMD ["python", "proxy.py"]
+CMD [".venv/bin/python", "proxy.py"]
