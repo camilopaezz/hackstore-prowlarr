@@ -14,6 +14,7 @@ import requests
 from cachetools import TTLCache, cached
 from flask import Flask, Response, request
 from selectolax.lexbor import LexborHTMLParser
+from urllib3.util import Retry
 
 from decrypt_url import decrypt_acortalink
 
@@ -34,14 +35,22 @@ SOURCE_RE = re.compile(r"\b(WEB-DL|BDRip|BluRay|BRRip|DVDRip|HDRip|WEBRip)\b", r
 QUALITY_RE = re.compile(r"\b(4K|2160p|1080p|720p)\b", re.I)
 AUDIO_RE = re.compile(r"(Latino|Espa.ol).*?((?:E?-?AC3|AAC|DTS)\s*\d+\.\d+)", re.I)
 # "Name (2026)", sometimes followed by an edition. Unknown years are left as "()".
-TITLE_RE = re.compile(r"(.*?)\s*(?:\((\d{4})?\)\s*(.*))?")
-QUERY_RE = re.compile(r"(.*?)(?:\s+\(?(\d{4})\)?)?")
+TITLE_RE = re.compile(r"(.*?)\s*(?:\((\d{4})?\)\s*(.*))?", re.S)
+QUERY_RE = re.compile(r"(.*?)(?:\s+\(?(\d{4})\)?)?", re.S)
 
 log = logging.getLogger("hackstore")
 app = Flask(__name__)
 pool = ThreadPoolExecutor(WORKERS)
 session = requests.Session()
-session.mount("https://", requests.adapters.HTTPAdapter(pool_maxsize=WORKERS))
+# The site may close an idle connection just as it gets reused, hence the retry.
+# Only for the site: urllib3 logs the URLs it retries, and TMDB's hold the API key.
+session.mount(
+    UPSTREAM,
+    requests.adapters.HTTPAdapter(
+        pool_maxsize=WORKERS,
+        max_retries=Retry(1, respect_retry_after_header=False),
+    ),
+)
 session.headers["User-Agent"] = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 )
@@ -117,7 +126,7 @@ def translate_search(params):
     kind = "tv" if params.get("post_type") in ("tvshows", "animes") else "movie"
     try:
         titles = tmdb_titles(query, year, kind)
-    except requests.RequestException as exc:
+    except (requests.RequestException, KeyError, TypeError) as exc:
         # The exception text contains the URL, and with it the API key.
         log.warning("TMDB lookup failed for %r: %s", query, type(exc).__name__)
         return params, None
@@ -192,7 +201,7 @@ def is_searched_title(name, year, titles):
 
 def has_searched_title(html, titles):
     for link in LexborHTMLParser(html).css(RESULT_LINK):
-        name, year, _ = TITLE_RE.fullmatch(link.attrs["title"].strip()).groups()
+        name, year, _ = TITLE_RE.fullmatch((link.attrs["title"] or "").strip()).groups()
         if titles.year in (None, year) and is_searched_title(name, year, titles):
             return True
     return False
@@ -230,7 +239,7 @@ def enrich_listing(html, titles=None):
     links = tree.css(RESULT_LINK)
     paths = [unquote(a.attrs["href"].removeprefix(f"{UPSTREAM}/")) for a in links]
     for link, tiers in zip(links, pool.map(result_tiers, paths), strict=True):
-        raw_title, href = link.attrs["title"], link.attrs["href"]
+        raw_title, href = link.attrs["title"] or "", link.attrs["href"]
         if not tiers:
             link.attrs["title"] = build_title(raw_title, titles)
             continue

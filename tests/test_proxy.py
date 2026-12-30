@@ -49,7 +49,7 @@ def upstream(monkeypatch):
         def get(self, url, params=None, timeout=None):
             self.calls.append((url, dict(params or {})))
             resp = requests.Response()
-            resp.url = url
+            resp.url = requests.Request("GET", url, params=params).prepare().url
             resp.headers["Content-Type"] = "text/html; charset=utf-8"
             resp.encoding = "utf-8"
             page = self.pages.get(url.removeprefix(f"{proxy.UPSTREAM}/"))
@@ -87,6 +87,7 @@ def test_extract_tiers_deduplicates_by_source_quality_and_audio():
         (("Otra Una Pelicula (2026)", UNA), "Otra Una Pelicula.2026"),
         (("Avengers Endgame: Encore ()",), "Avengers Endgame Encore"),
         (("Breaking Bad",), "Breaking Bad"),
+        (("Movie\nName (2026)",), "Movie Name.2026"),
         (("Una Pelicula (2001) EXTENDED CUT", UNA), "Movie One.2001.EXTENDED CUT"),
     ],
 )
@@ -242,6 +243,23 @@ def test_search_without_tmdb_match_is_left_alone(upstream, monkeypatch):
     params = {"s": "Blade Runner 2049"}
 
     assert proxy.translate_search(params) == (params, None)
+
+
+@pytest.mark.parametrize("body", ["{}", "[]", '{"results": [{"id": 1}]}', "oops"])
+def test_unexpected_tmdb_data_leaves_the_search_alone(upstream, monkeypatch, body):
+    monkeypatch.setattr(proxy, "TMDB_API_KEY", "key")
+    upstream.pages["https://api.themoviedb.org/3/search/movie"] = body
+    params = {"s": "movie 2026"}
+
+    assert proxy.translate_search(params) == (params, None)
+
+
+def test_result_without_title_does_not_break_the_listing():
+    html = listing(("series/a/", "A (2026)")).replace('title="A (2026)"', "title")
+
+    assert results(proxy.enrich_listing(html)) == [
+        ("Latino", f"{proxy.UPSTREAM}/series/a/")
+    ]
 
 
 def test_tmdb_failure_falls_back_to_the_original_query(upstream, monkeypatch, caplog):
