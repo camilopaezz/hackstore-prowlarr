@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reverse proxy for hackstore.fo — decrypts acortalink URLs and rewrites HTML."""
+"""Reverse proxy for hackstore.is — decrypts acortalink URLs and rewrites HTML."""
 
 import contextlib
 import copy
@@ -15,16 +15,28 @@ from bs4 import BeautifulSoup
 from flask import Flask, Response, request
 
 from decrypt_url import decrypt_acortalink
+from tracker_scrape import get_counts
 
 app = Flask(__name__)
 
-UPSTREAM = "https://www.hackstore.fo"
+UPSTREAM = os.environ.get("UPSTREAM_URL", "https://hackstore.is").rstrip("/")
+UPSTREAM_HOST = urlparse(UPSTREAM).netloc
+# Hosts whose links are rewritten to the proxy; pages still contain old .fo links.
+SITE_HOSTS = {
+    UPSTREAM_HOST,
+    "hackstore.is",
+    "www.hackstore.is",
+    "hackstore.fo",
+    "www.hackstore.fo",
+}
 CACHE_TTL = int(os.environ.get("DETAIL_CACHE_TTL", "3600"))
 MAX_TIERS = int(os.environ.get("MAX_TIERS", "4"))
 TMDB_API_KEY = os.environ.get("TMDB_API_KEY", "")
 TMDB_LANGUAGES = os.environ.get("TMDB_LANGUAGES", "es-MX,es")
 TMDB_TITLE_CACHE_TTL = int(os.environ.get("TMDB_TITLE_CACHE_TTL", "86400"))
 UPSTREAM_TIMEOUT = 20
+# Seeders, leechers when no tracker knows a torrent; 0 seeders would be rejected.
+FALLBACK_COUNTS = (1, 1)
 
 _detail_cache = {}
 _cache_lock = threading.Lock()
@@ -46,8 +58,13 @@ def _maybe_sweep_caches():
                 del cache[k]
 
 
+# Some hackstore pages leave the host out: "https:///s.php?i=...".
+ACORTALINK_PREFIX = r"https://(?:acortalink\.net)?/s\.php\?i="
+ACORTALINK_URL_RE = re.compile(ACORTALINK_PREFIX + r"(?P<encoded>.*)", re.IGNORECASE)
 ACORTALINK_RE = re.compile(
-    r'(?P<prefix><a\b[^>]*\shref=)(?P<quote>["\'])https://acortalink\.net/s\.php\?i=(?P<encoded>[^"\']*)(?P=quote)',
+    r'(?P<prefix><a\b[^>]*\shref=)(?P<quote>["\'])'
+    + ACORTALINK_PREFIX
+    + r'(?P<encoded>[^"\']*)(?P=quote)',
     re.IGNORECASE,
 )
 
@@ -75,8 +92,9 @@ def parse_heading(heading_text):
     qm = HEADING_QUALITY_RE.search(heading_text)
     if qm:
         q = qm.group(1)
-        if q.upper() == "2160P" or q.upper() == "4K":
-            q = "4K"
+        # Radarr/Sonarr read "WEB-DL.4K" as 480p, so always emit 2160p.
+        if q.upper() in ("2160P", "4K"):
+            q = "2160p"
         quality = q
 
     audio = "Latino"
@@ -210,6 +228,18 @@ def get_english_title(query, post_type):
     return ""
 
 
+def extract_magnet(panel):
+    """Return the magnet behind the link Prowlarr would download, or ""."""
+    link = panel.select_one("table.newtab a.btn-slide") if panel else None
+    href = link.get("href", "") if link else ""
+    if m := ACORTALINK_URL_RE.fullmatch(href):
+        try:
+            href = decrypt_acortalink(m.group("encoded"))
+        except ValueError:
+            return ""
+    return href if href.startswith("magnet:") else ""
+
+
 def extract_tiers(html_text):
     soup = BeautifulSoup(html_text, "html.parser")
     headings = soup.select(".accordion__heading.accordion")
@@ -228,6 +258,7 @@ def extract_tiers(html_text):
         panel = heading.find_next_sibling("div", class_="panel")
         size_td = panel.select_one("td.fuente-td") if panel else None
         tier["size"] = size_td.get_text(strip=True) if size_td else ""
+        tier["magnet"] = extract_magnet(panel)
         tiers.append(tier)
     return tiers
 
@@ -308,6 +339,22 @@ def enrich_listing_page(html_text, english_title=""):
 
     _prefetch_details([u for u in detail_urls if u])
 
+    now = time.time()
+    with _cache_lock:
+        entries = [_detail_cache.get(u, {}) for u in detail_urls]
+    tiers_by_thumb = [
+        e.get("tiers", [])[:MAX_TIERS] if now < e.get("expires", 0) else []
+        for e in entries
+    ]
+    magnets = [t["magnet"] for ts in tiers_by_thumb for t in ts if t.get("magnet")]
+    started = time.monotonic()
+    counts = get_counts(magnets)
+    print(
+        f"[scrape] counts for {len(counts)}/{len(magnets)} magnets "
+        f"in {time.monotonic() - started:.2f}s",
+        flush=True,
+    )
+
     for i, thumb in enumerate(thumbs):
         detail_url = detail_urls[i]
         if not detail_url:
@@ -319,12 +366,7 @@ def enrich_listing_page(html_text, english_title=""):
         if not raw_title:
             continue
 
-        with _cache_lock:
-            cached = _detail_cache.get(detail_url, {})
-        tiers = (
-            cached.get("tiers", []) if time.time() < cached.get("expires", 0) else []
-        )
-        tiers = tiers[:MAX_TIERS]
+        tiers = tiers_by_thumb[i]
 
         if not tiers:
             base = english_title or raw_title
@@ -349,6 +391,9 @@ def enrich_listing_page(html_text, english_title=""):
                     enriched = build_enriched_title(raw_title, tier)
                 clone_a["title"] = enriched
                 clone_a["data-size"] = tier.get("size", "")
+                seeders, leechers = counts.get(tier.get("magnet"), FALLBACK_COUNTS)
+                clone_a["data-seeders"] = str(seeders)
+                clone_a["data-leechers"] = str(leechers)
                 parsed = urlparse(detail_url)
                 clone_a["href"] = (
                     parsed.path
@@ -411,7 +456,7 @@ def rewrite_html(html_text, base_url):
 
         parsed = urlparse(url)
 
-        if parsed.netloc in ("www.hackstore.fo", "hackstore.fo"):
+        if parsed.netloc in SITE_HOSTS:
             new_url = base_url + (parsed.path or "/")
             if parsed.query:
                 new_url += "?" + parsed.query
@@ -468,7 +513,7 @@ def proxy(path):
         for k, v in request.headers
         if k.lower() not in ("host", "connection", "accept-encoding")
     }
-    headers["Host"] = "www.hackstore.fo"
+    headers["Host"] = UPSTREAM_HOST
     headers["Accept-Encoding"] = "gzip, deflate"
     headers["User-Agent"] = (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
@@ -488,7 +533,7 @@ def proxy(path):
         location = upstream_resp.headers.get("Location", "")
         if location:
             parsed = urlparse(location)
-            if parsed.netloc in ("www.hackstore.fo", "hackstore.fo"):
+            if parsed.netloc in SITE_HOSTS:
                 location = base_url + (parsed.path or "/")
                 if parsed.query:
                     location += "?" + parsed.query

@@ -53,6 +53,7 @@ def test_extract_tiers_deduplicates_matching_entries():
             "audio": "Latino AAC 5.1",
             "_heading_idx": 0,
             "size": "1.2 GB",
+            "magnet": "",
         },
         {
             "source": "WEBRip",
@@ -60,6 +61,7 @@ def test_extract_tiers_deduplicates_matching_entries():
             "audio": "Latino AAC 2.0",
             "_heading_idx": 2,
             "size": "800 MB",
+            "magnet": "",
         },
     ]
 
@@ -86,21 +88,25 @@ def test_is_listing_page_matches_expected_paths():
 
 def test_rewrite_html_rewrites_proxy_links_and_decrypts_acortalink(monkeypatch):
     monkeypatch.setattr(  # noqa: E501
-        "proxy.decrypt_acortalink", lambda encoded: "magnet:?xt=urn:btih:xyz"
+        "proxy.decrypt_acortalink", lambda encoded: f"magnet:?xt=urn:btih:{encoded}"
     )
 
     html = (
         '<a href="https://acortalink.net/s.php?i=abc">dl</a>'
+        '<a href="https:///s.php?i=def">link without a host</a>'
         '<a href="/peliculas/test">relative</a>'
         '<img src="https://www.hackstore.fo/media/x.png">'
+        '<a href="https://hackstore.is/series/test">current domain</a>'
         '<a href="#anchor">anchor</a>'
     )
 
     rewritten = rewrite_html(html, base_url="http://proxy.local:8080")
 
-    assert 'href="magnet:?xt=urn:btih:xyz"' in rewritten
+    assert 'href="magnet:?xt=urn:btih:abc"' in rewritten
+    assert 'href="magnet:?xt=urn:btih:def"' in rewritten
     assert 'href="http://proxy.local:8080/peliculas/test"' in rewritten
     assert 'src="http://proxy.local:8080/media/x.png"' in rewritten
+    assert 'href="http://proxy.local:8080/series/test"' in rewritten
     assert 'href="#anchor"' in rewritten
 
 
@@ -115,7 +121,7 @@ def test_enrich_listing_page_clones_result_per_cached_tier(monkeypatch):
         "tiers": [
             {
                 "source": "WEB-DL",
-                "quality": "4K",
+                "quality": "2160p",
                 "audio": "Latino E-AC3 5.1",
                 "_heading_idx": 0,
                 "size": "8 GB",
@@ -146,7 +152,7 @@ def test_enrich_listing_page_clones_result_per_cached_tier(monkeypatch):
     links = soup.select("#movies-block-main .movie-thumbnail h3 a.movie-title")
 
     assert [link["title"] for link in links] == [
-        "Movie Name.2026.WEB-DL.4K.Latino",
+        "Movie Name.2026.WEB-DL.2160p.Latino",
         "Movie Name.2026.WEBRip.1080p.Latino",
     ]
     assert [link["href"] for link in links] == [
@@ -235,7 +241,7 @@ def test_proxy_route_strips_tier_before_upstream_and_filters_detail(monkeypatch)
     response = proxy.app.test_client().get("/peliculas/example/?_tier=1&foo=bar")
 
     assert response.status_code == 200
-    assert captured["url"] == "https://www.hackstore.fo/peliculas/example/?foo=bar"
+    assert captured["url"] == "https://hackstore.is/peliculas/example/?foo=bar"
     assert b"Two" in response.data
     assert b"One" not in response.data
 
@@ -274,3 +280,64 @@ def test_translate_query_uses_tmdb_detail_title_and_caches_english_title(monkeyp
     assert get_english_title("Original Movie", "movies") == "Original Movie"
     assert translate_query("Original Movie", "movies") == "Pelicula Original"
     assert len(calls) == 2
+
+
+def test_parse_heading_labels_4k_as_2160p():
+    from proxy import parse_heading
+
+    for heading in ("WEB-DL 4K Latino", "WEB-DL 4k Latino", "WEB-DL 2160p Latino"):
+        assert parse_heading(heading)["quality"] == "2160p"
+    assert parse_heading("WEB-DL 1080p Latino")["quality"] == "1080p"
+
+
+def test_extract_tiers_keeps_the_first_link_only_when_it_is_a_magnet(monkeypatch):
+    monkeypatch.setattr("proxy.decrypt_acortalink", lambda encoded: f"magnet:{encoded}")
+    row = '<table class="newtab"><tr><td><a class="btn-slide" href="{}"></a></td></tr>'
+    html = "".join(
+        f'<div class="accordion__heading accordion">{quality}</div>'
+        f'<div class="panel">{row.format(first)}{row.format("magnet:second")}'
+        "</table></table></div>"
+        for quality, first in (
+            ("1080p", "https://acortalink.net/s.php?i=abc"),
+            ("720p", "https://mega.nz/file/x"),
+            ("2160p", "https:///s.php?i=def"),
+        )
+    )
+
+    assert [tier["magnet"] for tier in extract_tiers(html)] == [
+        "magnet:abc",
+        "",
+        "magnet:def",
+    ]
+
+
+def test_enrich_listing_page_exposes_counts_and_falls_back(monkeypatch):
+    monkeypatch.setattr("proxy._prefetch_details", lambda urls: None)
+    monkeypatch.setattr(
+        "proxy.get_counts", lambda magnets: {"magnet:a": (39, 28), "magnet:b": (0, 2)}
+    )
+    detail_url = "/peliculas/movie-name-2026/"
+    _detail_cache.clear()
+    _detail_cache[detail_url] = {
+        "expires": time.time() + 60,
+        "tiers": [
+            {"quality": "1080p", "_heading_idx": i, "magnet": magnet}
+            for i, magnet in enumerate(("magnet:a", "magnet:b", "magnet:c", ""))
+        ],
+    }
+    html = f"""
+    <div id="movies-block-main"><article class="movie-thumbnail"><h3>
+      <a class="movie-title" href="{detail_url}" title="Movie Name (2026)">x</a>
+    </h3></article></div>
+    """
+
+    links = BeautifulSoup(enrich_listing_page(html), "html.parser").select(
+        "a.movie-title"
+    )
+
+    assert [(a["data-seeders"], a["data-leechers"]) for a in links] == [
+        ("39", "28"),
+        ("0", "2"),
+        ("1", "1"),
+        ("1", "1"),
+    ]
