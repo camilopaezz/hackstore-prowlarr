@@ -17,8 +17,13 @@ from selectolax.lexbor import LexborHTMLParser
 from urllib3.util import Retry
 
 from decrypt_url import decrypt_acortalink
+from tracker_scrape import get_counts
 
-UPSTREAM = "https://hackstore.is"
+UPSTREAM = os.environ.get("UPSTREAM_URL", "https://hackstore.is").rstrip("/")
+# Pages still contain links to the old .fo domain.
+SITE_RE = re.compile(
+    rf"(?:{re.escape(UPSTREAM)}|https?://(?:www\.)?hackstore\.(?:is|fo))/"
+)
 CACHE_TTL = int(os.environ.get("DETAIL_CACHE_TTL", "3600"))
 LISTING_CACHE_TTL = 300
 MAX_TIERS = int(os.environ.get("MAX_TIERS", "4"))
@@ -27,10 +32,13 @@ TMDB_LANGUAGE = os.environ.get("TMDB_LANGUAGE", "es-MX")
 TMDB_TITLE_CACHE_TTL = int(os.environ.get("TMDB_TITLE_CACHE_TTL", "86400"))
 # A listing page holds 18 results, so one round of workers covers it.
 WORKERS = 18
+# Seeders and leechers when no tracker knows a torrent; 0 seeders would be rejected.
+FALLBACK_COUNTS = (1, 1)
 
 RESULT_LINK = "#movies-block-main .movie-thumbnail h3 a.movie-title[href][title]"
 HEADING = ".accordion__heading.accordion"
-ACORTALINK_RE = re.compile(r'https://acortalink\.net/s\.php\?i=([^"\']*)')
+# Some pages leave the host out: "https:///s.php?i=...".
+ACORTALINK_RE = re.compile(r'https://(?:acortalink\.net)?/s\.php\?i=([^"\']*)')
 SOURCE_RE = re.compile(r"\b(WEB-DL|BDRip|BluRay|BRRip|DVDRip|HDRip|WEBRip)\b", re.I)
 QUALITY_RE = re.compile(r"\b(4K|2160p|1080p|720p)\b", re.I)
 AUDIO_RE = re.compile(r"(Latino|Espa.ol).*?((?:E?-?AC3|AAC|DTS)\s*\d+\.\d+)", re.I)
@@ -61,6 +69,7 @@ class Tier(NamedTuple):
     source: str
     quality: str
     size: str
+    magnet: str
 
 
 class Titles(NamedTuple):
@@ -73,7 +82,7 @@ def fetch(path, params=None):
     resp = session.get(f"{UPSTREAM}/{path}", params=params, timeout=20)
     resp.raise_for_status()
     if not resp.url.startswith(UPSTREAM):
-        log.warning("%s moved to %s: update UPSTREAM", UPSTREAM, resp.url)
+        log.warning("%s moved to %s: update UPSTREAM_URL", UPSTREAM, resp.url)
     return resp.content
 
 
@@ -146,6 +155,20 @@ def find_panel(heading):
     return None
 
 
+def decrypt_match(match):
+    try:
+        return decrypt_acortalink(match[1])
+    except ValueError:
+        return match[0]
+
+
+def extract_magnet(panel):
+    """Return the magnet behind the link Prowlarr would download, or ""."""
+    link = panel.css_first("table.newtab a.btn-slide[href]")
+    url = ACORTALINK_RE.sub(decrypt_match, link.attrs["href"] or "") if link else ""
+    return url if url.startswith("magnet:") else ""
+
+
 def extract_tiers(html):
     """List the distinct quality tiers offered on a detail page."""
     tiers = {}
@@ -156,14 +179,15 @@ def extract_tiers(html):
         audio = AUDIO_RE.search(text)
         source = source[0] if source else ""
         quality = quality[0] if quality else ""
-        if quality.lower() in ("2160p", "4k"):
-            quality = "4K"
+        if quality.lower() == "4k":
+            quality = "2160p"  # Radarr and Sonarr read "WEB-DL.4K" as 480p.
         panel = find_panel(heading)
         size = panel.css_first("td.fuente-td") if panel else None
         size = size.text(strip=True) if size else ""
+        magnet = extract_magnet(panel) if panel else ""
         # Audio only tells tiers apart; titles always say Latino.
         key = (source, quality, audio and audio.groups())
-        tiers.setdefault(key, Tier(index, source, quality, size))
+        tiers.setdefault(key, Tier(index, source, quality, size, magnet))
     return list(tiers.values())
 
 
@@ -237,8 +261,10 @@ def enrich_listing(html, titles=None):
     """Replace every result with one copy per quality tier."""
     tree = LexborHTMLParser(html)
     links = tree.css(RESULT_LINK)
-    paths = [unquote(a.attrs["href"].removeprefix(f"{UPSTREAM}/")) for a in links]
-    for link, tiers in zip(links, pool.map(result_tiers, paths), strict=True):
+    paths = [unquote(SITE_RE.sub("", a.attrs["href"] or "", count=1)) for a in links]
+    all_tiers = list(pool.map(result_tiers, paths))
+    counts = get_counts([t.magnet for tiers in all_tiers for t in tiers if t.magnet])
+    for link, tiers in zip(links, all_tiers, strict=True):
         raw_title, href = link.attrs["title"] or "", link.attrs["href"]
         if not tiers:
             link.attrs["title"] = build_title(raw_title, titles)
@@ -252,6 +278,9 @@ def enrich_listing(html, titles=None):
             )
             link.attrs["href"] = f"{href}?_tier={tier.index}"
             link.attrs["data-size"] = tier.size
+            seeders, leechers = counts.get(tier.magnet, FALLBACK_COUNTS)
+            link.attrs["data-seeders"] = str(seeders)
+            link.attrs["data-leechers"] = str(leechers)
             card.insert_before(card)
         card.decompose()
     return tree.html
@@ -270,16 +299,9 @@ def filter_detail(html, tier_index):
     return tree.html
 
 
-def decrypt_match(match):
-    try:
-        return decrypt_acortalink(match[1])
-    except ValueError:
-        return match[0]
-
-
 def rewrite_html(html, base_url):
     """Point site links at the proxy and replace acortalink URLs with real ones."""
-    html = html.replace(f"{UPSTREAM}/", f"{base_url}/")
+    html = SITE_RE.sub(f"{base_url}/", html)
     return ACORTALINK_RE.sub(decrypt_match, html)
 
 

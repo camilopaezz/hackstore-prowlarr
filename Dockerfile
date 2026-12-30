@@ -5,7 +5,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-cache
 
-COPY proxy.py decrypt_url.py ./
+COPY proxy.py decrypt_url.py tracker_scrape.py ./
 
 EXPOSE 7070
 

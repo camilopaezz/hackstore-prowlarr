@@ -9,16 +9,16 @@ import proxy
 DETAIL = """
 <div class="accordion__heading accordion">Ver WEB-DL 2160p Latino AAC 5.1</div>
 <div class="panel"><table><tr><td class="fuente-td">8 GB</td></tr></table></div>
-<div class="accordion__heading accordion">Ver WEB-DL 2160p Latino AAC 5.1</div>
+<div class="accordion__heading accordion">Ver WEB-DL 4k Latino AAC 5.1</div>
 <div class="panel"><table><tr><td class="fuente-td">9 GB</td></tr></table></div>
 <div class="accordion__heading accordion">Ver WEB-DL 2160p Latino AC3 5.1</div>
 <div class="accordion__heading accordion">Ver 720p latino - ingles</div>
 <div class="panel"><table><tr><td class="fuente-td">800 MB</td></tr></table></div>
 """
 TIERS = [
-    proxy.Tier(0, "WEB-DL", "4K", "8 GB"),
-    proxy.Tier(2, "WEB-DL", "4K", ""),
-    proxy.Tier(3, "", "720p", "800 MB"),
+    proxy.Tier(0, "WEB-DL", "2160p", "8 GB", ""),
+    proxy.Tier(2, "WEB-DL", "2160p", "", ""),
+    proxy.Tier(3, "", "720p", "800 MB", ""),
 ]
 
 UNA = proxy.Titles("Una pelicula", "Movie: One", "2026")
@@ -77,7 +77,10 @@ def test_extract_tiers_deduplicates_by_source_quality_and_audio():
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
-        (("Movie: Name (2026)", None, "WEB-DL", "4K"), "Movie Name.2026.WEB-DL.4K"),
+        (
+            ("Movie: Name (2026)", None, "WEB-DL", "2160p"),
+            "Movie Name.2026.WEB-DL.2160p",
+        ),
         (("Movie Name (2026)",), "Movie Name.2026"),
         (("Una Película (1994)", UNA), "Movie One.1994"),
         (("Una pelicula: Subtítulo (2026)", UNA), "Movie One.2026"),
@@ -109,15 +112,21 @@ def test_filter_detail_leaves_page_alone_when_tier_is_gone():
 
 
 def test_rewrite_html(monkeypatch):
-    monkeypatch.setattr(proxy, "decrypt_acortalink", lambda encoded: "magnet:?xt=1")
+    monkeypatch.setattr(
+        proxy, "decrypt_acortalink", lambda encoded: f"magnet:{encoded}"
+    )
 
     html = proxy.rewrite_html(
         '<a href="https://acortalink.net/s.php?i=abc">dl</a>'
-        f'<img src="{proxy.UPSTREAM}/media/x.png">',
+        '<a href="https:///s.php?i=def">link without a host</a>'
+        f'<img src="{proxy.UPSTREAM}/media/x.png">'
+        '<a href="https://www.hackstore.fo/series/old/">old domain</a>',
         "http://proxy.local:7070",
     )
 
-    assert 'href="magnet:?xt=1"' in html
+    assert 'href="magnet:abc"' in html
+    assert 'href="magnet:def"' in html
+    assert 'href="http://proxy.local:7070/series/old/"' in html
     assert 'src="http://proxy.local:7070/media/x.png"' in html
 
 
@@ -140,8 +149,8 @@ def test_listing_is_split_per_tier_and_grab_reuses_the_cached_page(upstream, cli
 
     url = "http://localhost/peliculas/%ed%81%ac-2026/?_tier="
     assert found == [
-        ("Movie.2026.WEB-DL.4K.Latino", f"{url}0"),
-        ("Movie.2026.WEB-DL.4K.Latino", f"{url}2"),
+        ("Movie.2026.WEB-DL.2160p.Latino", f"{url}0"),
+        ("Movie.2026.WEB-DL.2160p.Latino", f"{url}2"),
         ("Movie.2026.720p.Latino", f"{url}3"),
         ("Broken.2025.Latino", "http://localhost/peliculas/broken-2025/"),
         ("Show.2024.Latino", "http://localhost/series/show-2024/"),
@@ -152,6 +161,44 @@ def test_listing_is_split_per_tier_and_grab_reuses_the_cached_page(upstream, cli
     grab = client.get(found[2][1])
     assert "800 MB" in grab.text and "8 GB" not in grab.text
     assert len(upstream.calls) == before
+
+
+def test_tier_magnet_is_the_first_link_only_when_it_is_a_magnet(monkeypatch):
+    monkeypatch.setattr(
+        proxy, "decrypt_acortalink", lambda encoded: f"magnet:{encoded}"
+    )
+    html = "".join(
+        f'<div class="accordion__heading accordion">{quality}</div><div class="panel">'
+        f'<table class="newtab"><tr><td><a class="btn-slide" href="{first}"></a></td>'
+        '<td><a class="btn-slide" href="magnet:second"></a></td></tr></table></div>'
+        for quality, first in (
+            ("1080p", "https://acortalink.net/s.php?i=abc"),
+            ("720p", "https://mega.nz/file/x"),
+            ("2160p", "https:///s.php?i=def"),
+        )
+    )
+
+    magnets = [tier.magnet for tier in proxy.extract_tiers(html)]
+    assert magnets == ["magnet:abc", "", "magnet:def"]
+
+
+def test_listing_exposes_seeder_counts_and_falls_back(monkeypatch):
+    magnets = ("magnet:a", "magnet:b", "magnet:c", "")
+    tiers = [proxy.Tier(i, "", "1080p", "", m) for i, m in enumerate(magnets)]
+    monkeypatch.setattr(proxy, "result_tiers", lambda path: tiers)
+    monkeypatch.setattr(
+        proxy, "get_counts", lambda magnets: {"magnet:a": (39, 28), "magnet:b": (0, 2)}
+    )
+
+    html = proxy.enrich_listing(listing(("peliculas/movie/", "Movie (2026)")))
+
+    links = LexborHTMLParser(html).css("a.movie-title")
+    assert [(a.attrs["data-seeders"], a.attrs["data-leechers"]) for a in links] == [
+        ("39", "28"),
+        ("0", "2"),
+        ("1", "1"),
+        ("1", "1"),
+    ]
 
 
 def test_max_tiers_limits_results(upstream, client, monkeypatch):

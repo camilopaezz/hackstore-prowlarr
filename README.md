@@ -6,7 +6,8 @@ Prowlarr indexer proxy for [hackstore.is](https://hackstore.is) — provides Lat
 
 - **Reverse proxy** — proxies hackstore.is, rewriting all links so Prowlarr stays within the proxy
 - **acortalink decryption** — decrypts `acortalink.net/s.php?i=…` URLs into real magnet/torrent links
-- **Quality tier enrichment** — listing pages are automatically cloned per quality tier (4K, 1080p, 720p, etc.) with metadata like size and source
+- **Quality tier enrichment** — listing pages are automatically cloned per quality tier (2160p, 1080p, 720p, etc.) with metadata like size and source
+- **Real seeder counts** — asks each torrent's trackers for seeders and leechers, and reports 1 of each when no tracker knows it
 - **TMDB query translation** (optional) — translates English search queries to Latin-American Spanish via TMDB API for better search results
 
 ## Quick start (Docker)
@@ -28,13 +29,16 @@ docker run -d \
 
 | Variable | Default | Description |
 |---|---|---|
+| `UPSTREAM_URL` | `https://hackstore.is` | Site to proxy; change it if hackstore moves domain again |
 | `DETAIL_CACHE_TTL` | `3600` | Seconds to cache detail pages and their tiers |
 | `MAX_TIERS` | `4` | Max quality tiers to expose per listing result |
+| `SCRAPE_TIMEOUT` | `2` | Max seconds a search waits for trackers to report seeder counts |
+| `SCRAPE_CACHE_TTL` | `1800` | Seconds to cache seeder/leecher counts |
 | `TMDB_API_KEY` | `""` | TMDB API v3 key. If empty, query translation is skipped |
 | `TMDB_LANGUAGE` | `es-MX` | Locale of the titles to search the site with |
 | `TMDB_TITLE_CACHE_TTL` | `86400` | Seconds to cache translated titles |
 
-If the site moves to another domain, the proxy logs `moved to …`: update `UPSTREAM` in `proxy.py`.
+If the site moves to another domain, the proxy logs `moved to …`: set `UPSTREAM_URL`.
 
 ## Architecture
 
@@ -46,6 +50,7 @@ Prowlarr → Cardigann → hackstore.yml → proxy.py (localhost:7070) → hacks
                               enriches listing pages (pre-fetches movie
                                 pages → clones results per quality tier)
                               filters detail pages to single quality tier
+                              asks UDP trackers for seeder/leecher counts
 ```
 
 ## Setup with Prowlarr
