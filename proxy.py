@@ -22,8 +22,12 @@ from tracker_scrape import get_counts
 UPSTREAM = os.environ.get("UPSTREAM_URL", "https://hackstore.is").rstrip("/")
 # Pages still contain links to the old .fo domain.
 SITE_RE = re.compile(
-    rf"(?:{re.escape(UPSTREAM)}|https?://(?:www\.)?hackstore\.(?:is|fo))/"
+    rf"(?:{re.escape(UPSTREAM)}|(?:https?:)?//(?:www\.)?hackstore\.(?:is|fo))"
+    r"""(?:/|(?=["']))""",
+    re.I,
 )
+# Seconds per attempt; a request that times out is tried twice.
+TIMEOUT = 10
 CACHE_TTL = int(os.environ.get("DETAIL_CACHE_TTL", "3600"))
 LISTING_CACHE_TTL = 300
 MAX_TIERS = int(os.environ.get("MAX_TIERS", "4"))
@@ -79,7 +83,7 @@ class Titles(NamedTuple):
 
 
 def fetch(path, params=None):
-    resp = session.get(f"{UPSTREAM}/{path}", params=params, timeout=20)
+    resp = session.get(f"{UPSTREAM}/{path}", params=params, timeout=TIMEOUT)
     resp.raise_for_status()
     if not resp.url.startswith(UPSTREAM):
         log.warning("%s moved to %s: update UPSTREAM_URL", UPSTREAM, resp.url)
@@ -101,7 +105,7 @@ def tmdb(path, **params):
     resp = session.get(
         f"https://api.themoviedb.org/3/{path}",
         params={"api_key": TMDB_API_KEY, **params},
-        timeout=10,
+        timeout=TIMEOUT,
     )
     resp.raise_for_status()
     return resp.json()
@@ -121,7 +125,10 @@ def tmdb_titles(query, year, kind):
     key = "name" if kind == "tv" else "title"
     english = results[0][key]
     localized = tmdb(f"{kind}/{results[0]['id']}", language=TMDB_LANGUAGE)[key]
-    return Titles(localized or english, english, year)
+    titles = Titles(localized or english, english, year)
+    if not (isinstance(titles.localized, str) and isinstance(english, str)):
+        raise TypeError("TMDB returned a title that is not text")
+    return titles
 
 
 def translate_search(params):
@@ -261,9 +268,14 @@ def enrich_listing(html, titles=None):
     """Replace every result with one copy per quality tier."""
     tree = LexborHTMLParser(html)
     links = tree.css(RESULT_LINK)
-    paths = [unquote(SITE_RE.sub("", a.attrs["href"] or "", count=1)) for a in links]
+    paths = [
+        unquote(SITE_RE.sub("", a.attrs["href"] or "", count=1)).lstrip("/")
+        for a in links
+    ]
     all_tiers = list(pool.map(result_tiers, paths))
-    counts = get_counts([t.magnet for tiers in all_tiers for t in tiers if t.magnet])
+    magnets = [t.magnet for tiers in all_tiers for t in tiers if t.magnet]
+    counts = get_counts(magnets)
+    log.info("seeder counts for %d of %d magnets", len(counts), len(magnets))
     for link, tiers in zip(links, all_tiers, strict=True):
         raw_title, href = link.attrs["title"] or "", link.attrs["href"]
         if not tiers:
@@ -325,7 +337,7 @@ def proxy(path):
         html = search_listing(path, params, titles)
         html = enrich_listing(html, titles)
     else:
-        resp = session.get(f"{UPSTREAM}/{path}", params=params, timeout=20)
+        resp = session.get(f"{UPSTREAM}/{path}", params=params, timeout=TIMEOUT)
         content_type = resp.headers.get("Content-Type", "")
         if "text/html" not in content_type:
             return Response(resp.content, resp.status_code, content_type=content_type)

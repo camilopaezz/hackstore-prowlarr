@@ -201,6 +201,23 @@ def test_listing_exposes_seeder_counts_and_falls_back(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize(
+    "site", ["", "//hackstore.is", "HTTPS://www.hackstore.fo", proxy.UPSTREAM]
+)
+def test_every_form_of_site_link_is_recognised(monkeypatch, site):
+    paths = []
+    monkeypatch.setattr(proxy, "result_tiers", lambda path: paths.append(path) or [])
+    page = listing(("peliculas/a/", "A (2026)")).replace(proxy.UPSTREAM, site)
+
+    proxy.enrich_listing(page)
+
+    assert paths == ["peliculas/a/"]
+    if site:
+        html = f'<a href="{site}">home</a><a href="{site}/b">b</a>'
+        expected = '<a href="http://p/">home</a><a href="http://p/b">b</a>'
+        assert proxy.rewrite_html(html, "http://p") == expected
+
+
 def test_max_tiers_limits_results(upstream, client, monkeypatch):
     monkeypatch.setattr(proxy, "MAX_TIERS", 1)
     upstream.pages["peliculas/"] = listing(("peliculas/movie/", "Movie (2026)"))
@@ -292,10 +309,20 @@ def test_search_without_tmdb_match_is_left_alone(upstream, monkeypatch):
     assert proxy.translate_search(params) == (params, None)
 
 
-@pytest.mark.parametrize("body", ["{}", "[]", '{"results": [{"id": 1}]}', "oops"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "{}",
+        "[]",
+        "oops",
+        '{"results": [{"id": 1}]}',
+        '{"results": [{"id": 1, "title": null}]}',
+    ],
+)
 def test_unexpected_tmdb_data_leaves_the_search_alone(upstream, monkeypatch, body):
     monkeypatch.setattr(proxy, "TMDB_API_KEY", "key")
     upstream.pages["https://api.themoviedb.org/3/search/movie"] = body
+    upstream.pages["https://api.themoviedb.org/3/movie/1"] = '{"title": "Pelicula"}'
     params = {"s": "movie 2026"}
 
     assert proxy.translate_search(params) == (params, None)
