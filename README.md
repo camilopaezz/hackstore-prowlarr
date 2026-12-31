@@ -13,15 +13,13 @@ Prowlarr indexer proxy for [hackstore.is](https://hackstore.is) — provides Lat
 ## Quick start (Docker)
 
 ```bash
-# Build
-docker build -t hackstore-proxy .
-
-# Run
 docker run -d \
   -p 7070:7070 \
   -e TMDB_API_KEY=your_tmdb_api_key \
-  hackstore-proxy
+  ghcr.io/camilopaezz/hackstore-prowlarr:latest
 ```
+
+CI publishes `latest` from `main`, plus `pr-<number>` and commit SHA tags. To build it yourself: `docker build -t hackstore-proxy .`
 
 **Important:** you must edit `hackstore.yml` `links` to point to the proxy URL Prowlarr can reach — e.g. `http://<your-host-ip>:7070/`. Then install the YML into Prowlarr's `Definitions/Custom/`.
 

@@ -91,6 +91,10 @@ cd /tmp/prowlarr-indexers && python -m venv .venv && source .venv/bin/activate &
 python scripts/validate.py --single path/to/hackstore.yml definitions/v11/schema.json
 ```
 
+## CI
+
+`.github/workflows/ci.yml` runs lint, format and tests, then pushes `ghcr.io/camilopaezz/hackstore-prowlarr` for `linux/amd64`: `latest` from `main`, `pr-<number>` and the commit SHA for PRs. The live test is not run there, so an outage of the site does not block an image.
+
 ## Docker / networking gotchas
 
 When Prowlarr runs in Docker but the proxy runs on the host:
