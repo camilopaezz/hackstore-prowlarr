@@ -1,14 +1,13 @@
 import base64
 
+import pytest
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-from decrypt_url import decrypt_acortalink, evp_bytes_to_key
-
-PASSWORD = b"fee631d2cffda38a78b96ee6d2dfb43a"
+from decrypt_url import decrypt_acortalink, derive_key_iv
 
 
 def _encrypt_acortalink(plaintext: str, salt: bytes) -> str:
-    key, iv = evp_bytes_to_key(PASSWORD, salt, key_len=32, iv_len=16)
+    key, iv = derive_key_iv(salt)
     cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
     encryptor = cipher.encryptor()
 
@@ -22,25 +21,22 @@ def _encrypt_acortalink(plaintext: str, salt: bytes) -> str:
     return base64.b64encode(inner).decode("ascii")
 
 
-def test_evp_bytes_to_key_matches_expected_lengths():
-    key, iv = evp_bytes_to_key(b"password", b"12345678")
-
-    assert len(key) == 32
-    assert len(iv) == 16
-
-
 def test_decrypt_acortalink_round_trip():
     encoded = _encrypt_acortalink("magnet:?xt=urn:btih:abc123", b"12345678")
 
     assert decrypt_acortalink(encoded) == "magnet:?xt=urn:btih:abc123"
 
 
-def test_decrypt_acortalink_rejects_invalid_payload():
-    bad = base64.b64encode(base64.b64encode(b"not-salted-data")).decode("ascii")
-
-    try:
-        decrypt_acortalink(bad)
-    except ValueError as exc:
-        assert "Not a valid OpenSSL salted encrypted data" in str(exc)
-    else:
-        raise AssertionError("decrypt_acortalink() should reject invalid data")
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "%%%",
+        "ñ",
+        base64.b64encode(b"not base64!").decode(),
+        base64.b64encode(base64.b64encode(b"not-salted-data")).decode(),
+        base64.b64encode(base64.b64encode(b"Salted__12345678short")).decode(),
+    ],
+)
+def test_decrypt_acortalink_rejects_invalid_payload(payload):
+    with pytest.raises(ValueError):
+        decrypt_acortalink(payload)

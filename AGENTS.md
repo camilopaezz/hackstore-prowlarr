@@ -7,7 +7,7 @@ Prowlarr → Cardigann → hackstore.yml → proxy.py (localhost:7070) → hacks
                                           ↓
                               decrypts acortalink URLs in HTML
                               rewrites href/src/action to proxy
-                              enriches listing pages (pre-fetches detail
+                              enriches listing pages (pre-fetches movie
                                 pages → clones results per quality tier)
                               filters detail pages to single quality tier
                               asks UDP trackers for seeder/leecher counts
@@ -16,7 +16,7 @@ Prowlarr → Cardigann → hackstore.yml → proxy.py (localhost:7070) → hacks
 - `proxy.py` — Flask reverse proxy, must be running for the indexer to work
 - `hackstore.yml` — Cardigann v11 indexer definition, installed into Prowlarr's `Definitions/Custom/`
 - `tracker_scrape.py` — BEP 15 UDP tracker scrape; called by the proxy to get seeder/leecher counts
-- `decrypt_url.py` — standalone; called by the proxy to decrypt `acortalink.net/s.php?i=...` URLs into real magnet/torrent links. Some pages omit the host (`https:///s.php?i=...`); the proxy handles both forms
+- `decrypt_url.py` — called by the proxy to decrypt `acortalink.net/s.php?i=...` URLs into real magnet/torrent links. Some pages omit the host (`https:///s.php?i=...`); the proxy handles both forms
 
 ## Quality tier enrichment
 
@@ -26,52 +26,74 @@ The proxy clones each listing page result N times (once per quality tier found o
 - `Movie.2026.1080p.Latino`
 - `Movie.2026.720p.Latino`
 
-Each clone's `href` includes `?_tier=N`. When Cardigann visits the detail page, the proxy strips `_tier` from the upstream request and filters the response HTML to show only that quality's accordion section.
+Each clone's `href` includes `?_tier=N`. When Cardigann visits the detail page, the proxy serves it from the page cached while enriching and keeps only that quality's accordion section.
+
+Only `/peliculas/` pages are pre-fetched: series and anime pages list episodes and have no downloads of their own.
 
 ## Seeder counts
 
-`extract_tiers` keeps the magnet each tier would download. `enrich_listing_page` passes them all to `tracker_scrape.get_counts`, and writes the results to `data-seeders` / `data-leechers` on each clone, which `hackstore.yml` reads.
+`extract_tiers` keeps the magnet each tier would download. `enrich_listing` passes them all to `tracker_scrape.get_counts`, and writes the results to `data-seeders` / `data-leechers` on each clone, which `hackstore.yml` reads.
 
 - Counts fall back to 1/1 when no tracker knows the torrent. Trackers answer all zeros for unknown torrents, so an all-zero reply counts as unknown. A torrent with 0 seeders but some leechers or completed downloads does report 0.
 - Counts are the best single tracker's, not a sum, because swarms overlap between trackers.
 - Only `udp://` trackers are asked. One that fails is skipped for 30 seconds, doubling per consecutive failure up to a day. Until every tracker of a torrent has answered or failed 3 times in a row, its counts are cached for only 60 seconds, so one lost packet from the main tracker does not stick. State is in memory, so it resets on restart.
 - Pages with no quality tiers (many series and anime) have no magnet to look up and always report 1/1.
-- A new `.py` module must be added to the `COPY` line in `Dockerfile`.
+- A new `.py` module must be added to the `COPY` line in `Dockerfile` and to `.dockerignore`.
+
+## Search translation
+
+- TMDB is asked for the title and the year Radarr sends, so remakes and sequels do not get mixed up.
+- There is no fallback to `es` (Spain): the site uses Latin American titles, and Spain's differ (`Vaiana` for `Moana`).
+- If no result is the wanted movie, the search is repeated once with the English title, and those results are used only if they contain it.
+- Only results whose name matches the translated or English title get the English title. A trailing `: subtitle` is accepted only when the year matches. Labelling every result made Radarr see wrong movies as matches.
+
+## Performance
+
+- All upstream requests share one `requests.Session`, so its pooled connections skip the TLS handshake. Do not call `requests.get` directly.
+- Detail pages are cached for `DETAIL_CACHE_TTL`, listings and searches for 5 minutes (`LISTING_CACHE_TTL`).
+- HTML is parsed with `selectolax` (about 1 ms per detail page, against 50 ms with BeautifulSoup).
+
+## Domain changes
+
+The site changes domain now and then. The proxy then logs `moved to …` and results lose their tiers: set `UPSTREAM_URL`.
 
 ## Env vars
 
 | Var | Default | Description |
 |---|---|---|
 | `UPSTREAM_URL` | `https://hackstore.is` | Site to proxy; change it if hackstore moves domain again |
-| `DETAIL_CACHE_TTL` | `3600` | Seconds to cache detail page tier metadata |
+| `DETAIL_CACHE_TTL` | `3600` | Seconds to cache detail pages and their tiers |
 | `MAX_TIERS` | `4` | Max quality tiers to expose per result |
 | `SCRAPE_TIMEOUT` | `2` | Max seconds a search waits for trackers to report seeder counts |
 | `SCRAPE_CACHE_TTL` | `1800` | Seconds to cache seeder/leecher counts |
 | `TMDB_API_KEY` | `""` | TMDB API v3 key. If empty, query translation is skipped |
-| `TMDB_LANGUAGES` | `es-MX,es` | Comma-separated ordered list of locale codes to try |
+| `TMDB_LANGUAGE` | `es-MX` | Locale of the titles to search the site with |
 | `TMDB_TITLE_CACHE_TTL` | `86400` | Seconds to cache translated titles |
 
 ## Commands
 
 ```bash
-# Install deps (uses uv)
-uv venv && source .venv/bin/activate && uv pip install cryptography flask requests beautifulsoup4
+# Install deps
+uv sync
 
 # Start proxy (required before using the indexer in Prowlarr)
-./.venv/bin/python proxy.py
+uv run proxy.py
 
-# Test proxy is working
-curl -s --max-time 20 http://localhost:7070/ | head -c 300
+# Test (tests/test_live_hackstore.py checks listing → tier → magnet on the real site)
+uv run pytest
 
-# Test acortalink decryption (any detail page through proxy)
-curl -s --max-time 30 http://localhost:7070/peliculas/stuart-little-2-la-aventura-continua-2002/ | rg -c 'magnet:'
-# Should return >0
+# Lint and format
+uv run ruff check . && uv run ruff format .
 
 # Validate YML against Prowlarr v11 schema
 git clone https://github.com/Prowlarr/Indexers.git /tmp/prowlarr-indexers
 cd /tmp/prowlarr-indexers && python -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
 python scripts/validate.py --single path/to/hackstore.yml definitions/v11/schema.json
 ```
+
+## CI
+
+`.github/workflows/ci.yml` runs lint, format and tests, then pushes `ghcr.io/camilopaezz/hackstore-prowlarr` for `linux/amd64`: `latest` from `main`, `pr-<number>` and the commit SHA for PRs. The live test is not run there, so an outage of the site does not block an image.
 
 ## Docker / networking gotchas
 
@@ -88,8 +110,6 @@ The v11 schema requires one of these in `search.fields` (even for indexers that 
 - `download`, `magnet`, or `infohash` — use `text: "{{ .Result.details }}"` when the real download is extracted by the `download` block
 
 `search.fields` must also have a `category` field: the schema requires it, and Prowlarr rejects releases without a category. The per-path `categories` arrays in `search.paths` only choose which paths to search. `hackstore.yml` derives the category from the link path (`/peliculas/`, `/series/`, `/animes/`).
-
-The proxy passes `debug=False` to Flask — using `debug=True` causes the reloader to hang.
 
 ## Indexer gotchas
 
